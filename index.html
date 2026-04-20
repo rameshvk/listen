@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Secure Link Setup</title>
+    <link rel="manifest" href="manifest.json">
+    <style>
+        body { font-family: sans-serif; max-width: 500px; margin: 2rem auto; padding: 1rem; line-height: 1.5; }
+        textarea { width: 100%; height: 80px; margin: 10px 0; }
+        pre { background: #eee; padding: 10px; overflow-x: auto; font-size: 0.8rem; white-space: pre-wrap; }
+        button { padding: 10px 20px; cursor: pointer; background: #007bff; color: white; border: none; }
+    </style>
+</head>
+<body>
+    <h2>Secure Link Setup</h2>
+    <p>Enter your "Long English Sentence" to initialize the app.</p>
+    
+    <textarea id="secretInput" placeholder="Enter long sentence here..."></textarea>
+    <button id="saveBtn">Save & Register</button>
+
+    <div id="output" style="display:none;">
+        <h3>Subscription JSON</h3>
+        <p>Copy this for the <code>notify</code> tool:</p>
+        <pre id="subJson"></pre>
+    </div>
+
+    <script>
+        const VAPID_PUBLIC_KEY = "BNg36IChaxk6zX1n4DcaEg3crXgepA29cBhqKJQroxC-4mqyZUzqctcZeOgrQ9PFk2Kh_TgkPpBiV3rYADAd-eQ";
+        const STATIC_SALT = new TextEncoder().encode("1224547810129456"); 
+        const ITERATIONS = 100000;
+
+        async function initDB() {
+            return new Promise((resolve) => {
+                const request = indexedDB.open("secrets", 1);
+                request.onupgradeneeded = (e) => {
+                    e.target.result.createObjectStore("encryption_key");
+                };
+                request.onsuccess = () => resolve(request.result);
+            });
+        }
+
+        async function deriveAndStoreKey(passphrase) {
+            const enc = new TextEncoder();
+            const keyMaterial = await crypto.subtle.importKey(
+                "raw", enc.encode(passphrase), "PBKDF2", false, ["deriveKey"]
+            );
+
+            // Derive the AES-GCM key
+            const key = await crypto.subtle.deriveKey(
+                { name: "PBKDF2", salt: STATIC_SALT, iterations: ITERATIONS, hash: "SHA-256" },
+                keyMaterial,
+                { name: "AES-GCM", length: 256 },
+                false, // Non-extractable for security
+                ["decrypt"]
+            );
+
+            const db = await initDB();
+            const tx = db.transaction("encryption_key", "readwrite");
+            tx.objectStore("encryption_key").put(key, "key");
+            return new Promise(r => tx.oncomplete = r);
+        }
+
+        document.getElementById('saveBtn').onclick = async () => {
+            const secret = document.getElementById('secretInput').value;
+            if (!secret) return alert("Secret required");
+
+            try {
+                // 1. Derive and Store
+                await deriveAndStoreKey(secret);
+
+                // 2. Register Service Worker
+                const reg = await navigator.serviceWorker.register('sw.js');
+                
+                // 3. Request Permission
+                const permission = await Notification.requestPermission();
+                if (permission !== 'granted') throw new Error("Permission denied");
+
+                // 4. Subscribe to Push
+                const sub = await reg.pushManager.subscribe({
+                    userVisibleOnly: true,
+                    applicationServerKey: VAPID_PUBLIC_KEY
+                });
+
+                document.getElementById('subJson').innerText = JSON.stringify(sub);
+                document.getElementById('output').style.display = 'block';
+                alert("Setup Complete!");
+            } catch (err) {
+                console.error(err);
+                alert("Error during setup: " + err.message);
+            }
+        };
+    </script>
+</body>
+</html>
